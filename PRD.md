@@ -17,7 +17,7 @@ A working prototype exists: `video-jumper.html`. If it is in the repo, use it as
 
 - End times or clip ranges for individual points
 - Editing, trimming or exporting video
-- YouTube, Vimeo, HLS or DASH sources
+- Vimeo, HLS or DASH sources
 - Accounts, saved lists or any backend
 - Subtitles and thumbnails
 
@@ -38,6 +38,7 @@ A working prototype exists: `video-jumper.html`. If it is in the repo, use it as
 - **V3.** Load a local file through a file picker, using an object URL. Revoke the old object URL when the source changes.
 - **V4.** Choosing one source clears the other.
 - **V5.** If loading fails, show a readable message on the page.
+- **V6.** Play YouTube links through YouTube's IFrame Player API, with the same jump, auto-jump and sharing behavior. This loads a script from youtube.com, only when a YouTube link is used, and needs the page to be served over http(s).
 
 ### 5.2 Jump list input
 
@@ -137,7 +138,7 @@ ffmpeg -f lavfi -i testsrc=s=640x360:d=100:r=10 -c:v libx264 -pix_fmt yuv420p -g
 8. A label of `<img src=x onerror=alert(1)>` appears as plain text and runs nothing.
 9. Typing `n` or `1` in a field does not move the video.
 10. A missing video file shows an error message.
-11. The page makes no network requests except for the video.
+11. The page makes no network requests except for the video (including YouTube's player for YouTube links).
 
 ## 9. Deliverables
 

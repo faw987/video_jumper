@@ -17,6 +17,9 @@
   main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; padding: 20px; }
   @media (max-width: 820px) { main { grid-template-columns: 1fr; padding: 16px; } }
   video { width: 100%; background: #000; border-radius: 8px; display: block; max-height: 70vh; }
+  #ytBox { width: 100%; aspect-ratio: 16 / 9; max-height: 70vh; background: #000; border-radius: 8px; overflow: hidden; }
+  #ytBox iframe { width: 100%; height: 100%; border: 0; display: block; }
+  [hidden] { display: none !important; }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
   aside { display: flex; flex-direction: column; gap: 14px; }
   label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
@@ -53,6 +56,8 @@
 <main>
   <section>
     <video id="video" controls preload="metadata" playsinline></video>
+    <div id="ytBox" hidden></div>
+    <p id="ytHint" class="hint" hidden>If N, P and 1–9 stop responding after you click in the YouTube player, click elsewhere on the page.</p>
     <div id="videoStatus" class="status err" role="status" aria-live="polite"></div>
     <div class="row nav">
       <button id="prevBtn" type="button">◀ Previous</button>
@@ -65,7 +70,7 @@
   <aside>
     <div class="panel">
       <label for="videoUrl">Video URL or path</label>
-      <input id="videoUrl" type="text" placeholder="movie.mp4 or https://…" autocomplete="off" spellcheck="false">
+      <input id="videoUrl" type="text" placeholder="movie.mp4, https://… or a YouTube link" autocomplete="off" spellcheck="false">
       <p class="hint">Press Enter or leave the field to load.</p>
       <label for="videoFile" style="margin-top:10px">…or a local file</label>
       <input id="videoFile" type="file" accept="video/*">
@@ -228,11 +233,174 @@ function playSecs(): number {
 function usable(i: number): boolean {
   const p = points[i];
   if (!p) return false;
-  const d = video.duration;
+  const d = media.duration;
   return !(isFinite(d) && d > 0 && p.time >= d);
 }
 
+// ---------- YouTube ----------
+
+// Returns the video ID, '' for a YouTube link without one, or null if it is not a YouTube link.
+function youTubeId(src: string): string | null {
+  let u: URL;
+  try { u = new URL(/^(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i.test(src) ? 'https://' + src : src); }
+  catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.replace(/^(?:www|m|music)\./, '');
+  const path = u.pathname.split('/').filter(Boolean);
+  let id: string | null | undefined;
+  if (host === 'youtu.be') id = path[0];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    id = ['embed', 'shorts', 'live', 'v'].includes(path[0]) ? path[1] : u.searchParams.get('v');
+  } else return null;
+  return id && /^[\w-]{11}$/.test(id) ? id : '';
+}
+(window as any).VJ.youTubeId = youTubeId;
+
+const YT_ENDED = 0, YT_PLAYING = 1, YT_BUFFERING = 3, YT_CUED = 5;
+const YT_ERRORS: Record<number, string> = {
+  2: 'the video ID is not valid', 5: 'the YouTube player had a playback error',
+  100: 'the video was not found or is private',
+  101: 'its owner does not allow embedding', 150: 'its owner does not allow embedding',
+  153: 'YouTube needs the page to be opened over http(s), not as a local file',
+};
+
+interface YtSession {
+  id: string;
+  player: any;          // YT.Player, once created
+  ready: boolean;
+  state: number;        // last YT.PlayerState
+  target: number;       // position of our latest seek or cue
+  wantPlay: boolean;    // a jump was requested before the player was ready
+  seekAt: number;       // when our latest seek began
+  duration: number;     // 0 until known
+  lastTime: number; lastAt: number; // previous poll, to detect manual seeks
+  timer: number;
+}
+let yt: YtSession | null = null;  // non-null while a YouTube video is the source
+
+const ytBox = $<HTMLDivElement>('ytBox');
+const ytHint = $<HTMLParagraphElement>('ytHint');
+
+let ytApi: Promise<any> | null = null;
+function loadYtApi(): Promise<any> {
+  if (!ytApi) ytApi = new Promise((resolve, reject) => {
+    const w = window as any;
+    w.onYouTubeIframeAPIReady = () => resolve(w.YT);
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    s.onerror = () => { ytApi = null; s.remove(); reject(new Error('API load failed')); };
+    document.head.appendChild(s);
+  });
+  return ytApi;
+}
+
+async function loadYouTube(id: string) {
+  const s: YtSession = {
+    id, player: null, ready: false, state: -1, target: 0, wantPlay: false,
+    seekAt: 0, duration: 0, lastTime: 0, lastAt: performance.now(), timer: 0,
+  };
+  yt = s;
+  video.hidden = true; ytBox.hidden = false; ytHint.hidden = false;
+  renderButtons();
+  let YT: any;
+  try { YT = await loadYtApi(); }
+  catch { if (yt === s) setStatus(videoStatus, 'Could not load the YouTube player (needs network access to youtube.com).'); return; }
+  if (yt !== s) return; // the source changed while loading
+  const slot = document.createElement('div');
+  ytBox.replaceChildren(slot);
+  s.player = new YT.Player(slot, {
+    width: '100%', height: '100%', videoId: id,
+    playerVars: { playsinline: 1, rel: 0 },
+    events: {
+      onReady: () => {
+        if (yt !== s) return;
+        s.ready = true;
+        if (s.wantPlay) s.player.loadVideoById({ videoId: id, startSeconds: s.target });
+        else cueFirst();
+        s.timer = window.setInterval(() => pollYouTube(s), 100);
+      },
+      onStateChange: (e: any) => {
+        if (yt !== s) return;
+        s.state = e.data;
+        if (s.state === YT_PLAYING && segStart === null) segStart = media.currentTime;
+        if (s.state === YT_ENDED && playSecs() > 0) autoNext(); // A4
+      },
+      onError: (e: any) => {
+        if (yt === s) setStatus(videoStatus, `Could not play "${remoteSrc}": ${YT_ERRORS[e.data] ?? `YouTube error ${e.data}`}.`);
+      },
+    },
+  });
+}
+
+function closeYouTube() {
+  if (!yt) return;
+  const s = yt;
+  yt = null;
+  clearInterval(s.timer);
+  try { s.player?.destroy(); } catch { /* already gone */ }
+  ytBox.replaceChildren();
+  ytBox.hidden = true; ytHint.hidden = true; video.hidden = false;
+}
+
+// The YouTube API has no seek or time events, so watch the position instead.
+function pollYouTube(s: YtSession) {
+  const now = performance.now();
+  const d = s.player.getDuration() || 0;
+  if (d !== s.duration) {
+    s.duration = d;
+    renderButtons();
+    if (s.state === YT_CUED && cur >= 0 && !usable(cur)) cueFirst();
+  }
+  const t = media.currentTime;
+  if (ourSeek) {
+    // Done once the playhead reaches the target; give up waiting after 3 s.
+    if (Math.abs(t - s.target) < 1 || now - s.seekAt > 3000) ourSeek = false;
+  } else {
+    const expected = (now - s.lastAt) / 1000 * (s.player.getPlaybackRate() || 1);
+    const moved = t - s.lastTime;
+    if (moved < -0.5 || moved > expected + 1.5) segStart = t; // A5
+  }
+  s.lastTime = t; s.lastAt = now;
+  tick();
+}
+
+// ---------- Media adapter: one interface over <video> and YouTube ----------
+
+const media = {
+  get currentTime(): number {
+    if (!yt) return video.currentTime;
+    if (!yt.ready || yt.state === YT_CUED || yt.state === -1) return yt.target;
+    const t: number = yt.player.getCurrentTime() || 0;
+    // YouTube may land just before the requested time; count that as having arrived.
+    return t < yt.target && yt.target - t < 0.5 ? yt.target : t;
+  },
+  get duration(): number { return yt ? yt.duration : video.duration; },
+  get paused(): boolean { return yt ? yt.state !== YT_PLAYING && yt.state !== YT_BUFFERING : video.paused; },
+  get seeking(): boolean { return yt ? false : video.seeking; },
+  seek(t: number, play: boolean) {
+    if (!yt) {
+      video.currentTime = t;
+      if (play) video.play().catch(() => {});
+      return;
+    }
+    yt.target = t;
+    yt.seekAt = performance.now();
+    if (!yt.ready) { yt.wantPlay = play; return; }
+    // seekTo() on a cued video starts it, so cue again when we only want to position it.
+    if (play) { yt.player.seekTo(t, true); yt.player.playVideo(); }
+    else yt.player.cueVideoById({ videoId: yt.id, startSeconds: t });
+  },
+  pause() { if (!yt) video.pause(); else if (yt.ready) yt.player.pauseVideo(); },
+};
+
 // ---------- Video source ----------
+
+function resetSource() {
+  closeYouTube();
+  setStatus(videoStatus, '');
+  ourSeek = false;
+  segStart = null;
+}
 
 function setStatus(el: HTMLElement, msg: string) { el.textContent = msg; }
 
@@ -245,8 +413,14 @@ function loadRemote(src: string) {
   clearObjectUrl();
   videoFile.value = '';
   remoteSrc = src;
-  setStatus(videoStatus, '');
-  if (src) { video.src = src; video.load(); }
+  resetSource();
+  const id = youTubeId(src);
+  if (id !== null) {
+    video.removeAttribute('src'); video.load();
+    if (id) loadYouTube(id);
+    else setStatus(videoStatus, `No video ID found in the YouTube link "${src}".`);
+  }
+  else if (src) { video.src = src; video.load(); }
   else { video.removeAttribute('src'); video.load(); }
   syncUrl();
 }
@@ -255,7 +429,7 @@ function loadFile(file: File) {
   clearObjectUrl();
   videoUrl.value = '';
   remoteSrc = '';
-  setStatus(videoStatus, '');
+  resetSource();
   objectUrl = URL.createObjectURL(file);
   video.src = objectUrl;
   video.load();
@@ -280,10 +454,14 @@ video.addEventListener('error', () => {
 video.addEventListener('loadedmetadata', () => {
   setStatus(videoStatus, '');
   renderButtons();
-  // J3: cue first usable point without playing.
+  cueFirst();
+});
+
+// J3: cue first usable point without playing.
+function cueFirst() {
   const first = points.findIndex((_, i) => usable(i));
   if (first >= 0) cue(first, false);
-});
+}
 
 // ---------- Jump list ----------
 
@@ -299,7 +477,7 @@ function applyList() {
 listEl.addEventListener('input', applyList);
 
 addTimeBtn.addEventListener('click', () => {
-  const t = fmtTime(video.currentTime || 0);
+  const t = fmtTime(media.currentTime || 0);
   const v = listEl.value;
   listEl.value = v + (v && !v.endsWith('\n') ? '\n' : '') + t;
   applyList();
@@ -335,9 +513,8 @@ function cue(i: number, play: boolean) {
   if (!usable(i)) return;
   cur = i;
   ourSeek = true;
-  video.currentTime = points[i].time;
   segStart = points[i].time;
-  if (play) video.play().catch(() => {});
+  media.seek(points[i].time, play);
   updateActive();
 }
 
@@ -373,8 +550,8 @@ function computeActive(t: number): number {
 }
 
 function updateActive() {
-  if (!ourSeek && !video.seeking && points.length) {
-    const a = computeActive(video.currentTime);
+  if (!ourSeek && !media.seeking && points.length) {
+    const a = computeActive(media.currentTime);
     if (a !== cur) cur = a;
   }
   buttons.forEach((b, i) => {
@@ -395,14 +572,14 @@ video.addEventListener('seeked', () => {
 function autoNext() {
   const i = step(1, false);
   if (i >= 0) jump(i);
-  else { video.pause(); segStart = null; }
+  else { media.pause(); segStart = null; }
 }
 
 function tick() {
   updateActive();
   const secs = playSecs();
-  if (secs > 0 && !video.paused && !video.seeking && !ourSeek && segStart !== null) {
-    const left = segStart + secs - video.currentTime;
+  if (secs > 0 && !media.paused && !media.seeking && !ourSeek && segStart !== null) {
+    const left = segStart + secs - media.currentTime;
     autoStatus.textContent = `Auto-jump in ${Math.max(0, left).toFixed(1)} s`;
     if (left <= 0) autoNext();
   } else {
@@ -420,7 +597,7 @@ video.addEventListener('pause', () => { cancelAnimationFrame(raf); tick(); });
 video.addEventListener('timeupdate', () => { if (video.paused) updateActive(); });
 video.addEventListener('ended', () => { if (playSecs() > 0) autoNext(); }); // A4
 
-playSecsEl.addEventListener('input', () => { segStart = video.currentTime; tick(); syncUrl(); });
+playSecsEl.addEventListener('input', () => { segStart = media.currentTime; tick(); syncUrl(); });
 
 // ---------- Keyboard ----------
 
