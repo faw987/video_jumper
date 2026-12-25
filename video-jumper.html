@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Jumper</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #1a1f26; --panel2: #222933; --text: #e6e9ee; --muted: #9aa4b2;
+    --accent: #4da3ff; --accent-bg: #173a5e; --err: #ff7b72; --ok: #7ee787; --border: #2e3744;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: baseline; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; padding: 20px; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; padding: 16px; } }
+  video { width: 100%; background: #000; border-radius: 8px; display: block; max-height: 70vh; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+  aside { display: flex; flex-direction: column; gap: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  input[type=text], input[type=number], textarea {
+    width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px; font: inherit;
+  }
+  textarea { min-height: 160px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; resize: vertical; }
+  input[type=file] { color: var(--muted); font-size: 13px; max-width: 100%; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 7px 12px; font: inherit; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .nav { margin: 12px 0; }
+  #points { display: flex; flex-wrap: wrap; gap: 8px; }
+  #points button { display: flex; gap: 8px; align-items: baseline; text-align: left; }
+  #points button .t { font-family: ui-monospace, Menlo, monospace; color: var(--accent); }
+  #points button.active { background: var(--accent-bg); border-color: var(--accent); }
+  #points button .k { color: var(--muted); font-size: 11px; }
+  .status { font-size: 13px; min-height: 1.2em; margin-top: 6px; white-space: pre-wrap; }
+  .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  #linkOut { margin-top: 8px; display: none; }
+  .empty { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header><h1>Video Jumper</h1><span>Keys: N next · P previous · 1–9 jump</span></header>
+<main>
+  <section>
+    <video id="video" controls preload="metadata" playsinline></video>
+    <div id="videoStatus" class="status err" role="status" aria-live="polite"></div>
+    <div class="row nav">
+      <button id="prevBtn" type="button">◀ Previous</button>
+      <button id="nextBtn" type="button">Next ▶</button>
+      <span id="autoStatus" class="hint" role="status"></span>
+    </div>
+    <div id="points" aria-label="Jump points"></div>
+  </section>
+
+  <aside>
+    <div class="panel">
+      <label for="videoUrl">Video URL or path</label>
+      <input id="videoUrl" type="text" placeholder="movie.mp4 or https://…" autocomplete="off" spellcheck="false">
+      <p class="hint">Press Enter or leave the field to load.</p>
+      <label for="videoFile" style="margin-top:10px">…or a local file</label>
+      <input id="videoFile" type="file" accept="video/*">
+    </div>
+
+    <div class="panel">
+      <label for="list">Jump points (one per line, or separated by ; or ,)</label>
+      <textarea id="list" spellcheck="false" placeholder="12&#10;1:30 Intro&#10;1h2m3s Finale"></textarea>
+      <div id="listStatus" class="status err" role="status" aria-live="polite"></div>
+      <div class="row" style="margin-top:8px">
+        <button id="addTime" type="button">Add current time</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <label for="playSecs">Auto-jump: seconds to play at each point (0 = off)</label>
+      <input id="playSecs" type="number" min="0" step="0.5" value="0">
+    </div>
+
+    <div class="panel">
+      <button id="copyLink" type="button">Copy link</button>
+      <div id="copyStatus" class="status ok" role="status" aria-live="polite"></div>
+      <label for="linkOut" class="visually-hidden" style="display:none">Shareable link</label>
+      <input id="linkOut" type="text" readonly aria-label="Shareable link">
+    </div>
+  </aside>
+</main>
+
+<script>
+  // Bootstrap: compile the embedded TypeScript below and run it.
+  (function () {
+    var s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/typescript/5.4.5/typescript.min.js';
+    s.onload = function () {
+      var src = document.getElementById('app-ts').textContent;
+      var js = ts.transpile(src, { target: ts.ScriptTarget.ES2020, strict: true });
+      var run = document.createElement('script');
+      run.textContent = js;
+      document.body.appendChild(run);
+    };
+    s.onerror = function () {
+      var el = document.getElementById('videoStatus');
+      el.textContent = 'Could not load the TypeScript compiler (needs network access to cdnjs.cloudflare.com).';
+    };
+    document.head.appendChild(s);
+  })();
+</script>
+
+<script type="text/x-typescript" id="app-ts">
+// ================= Video Jumper (TypeScript) =================
+
+interface Point { time: number; label: string; raw: string; }
+interface ParseResult { points: Point[]; errors: string[]; }
+
+// ---------- Parsing ----------
+
+const COLON_RE = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?(?=\s|$)/;
+const UNIT_RE = /^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m)?\s*(?:(\d+(?:\.\d+)?)s)?(?=\s|$)/i;
+const PLAIN_RE = /^(\d+(?:\.\d+)?)(?=\s|$)/;
+
+type EntryResult = { ok: true; point: Point } | { ok: false; error: string };
+
+function parseEntry(raw: string): EntryResult {
+  const s = raw.trim();
+  let m: RegExpMatchArray | null;
+
+  if ((m = s.match(COLON_RE))) {
+    let h = 0, mi: number, sec: number;
+    if (m[3] !== undefined) {
+      if (m[1].includes('.') || m[2].includes('.')) return { ok: false, error: `"${raw}": only seconds may have decimals` };
+      h = +m[1]; mi = +m[2]; sec = +m[3];
+      if (mi >= 60) return { ok: false, error: `"${raw}": minutes must be under 60` };
+    } else {
+      if (m[1].includes('.')) return { ok: false, error: `"${raw}": only seconds may have decimals` };
+      mi = +m[1]; sec = +m[2];
+    }
+    if (sec >= 60) return { ok: false, error: `"${raw}": seconds must be under 60` };
+    return { ok: true, point: { time: h * 3600 + mi * 60 + sec, label: s.slice(m[0].length).trim(), raw: s } };
+  }
+
+  m = s.match(UNIT_RE);
+  if (m && m[0].trim() !== '' && (m[1] !== undefined || m[2] !== undefined || m[3] !== undefined)) {
+    const time = (+(m[1] ?? 0)) * 3600 + (+(m[2] ?? 0)) * 60 + (+(m[3] ?? 0));
+    return { ok: true, point: { time, label: s.slice(m[0].length).trim(), raw: s } };
+  }
+
+  if ((m = s.match(PLAIN_RE))) {
+    return { ok: true, point: { time: +m[1], label: s.slice(m[0].length).trim(), raw: s } };
+  }
+
+  return { ok: false, error: `"${raw}": not a valid time` };
+}
+
+function splitEntries(text: string): string[] {
+  return text
+    .split(/[\n;]/)
+    .flatMap(chunk => chunk.split(/,(?=\s*\d)/))
+    .map(e => e.trim())
+    .filter(e => e.length > 0);
+}
+
+function parseList(text: string): ParseResult {
+  const points: Point[] = [];
+  const errors: string[] = [];
+  for (const entry of splitEntries(text)) {
+    const r = parseEntry(entry);
+    if (r.ok) points.push(r.point); else errors.push(r.error);
+  }
+  return { points, errors };
+}
+
+function fmtTime(t: number): string {
+  const tenths = Math.round(t * 10) / 10;
+  const h = Math.floor(tenths / 3600);
+  const m = Math.floor((tenths % 3600) / 60);
+  const sRaw = Math.round((tenths % 60) * 10) / 10;
+  const sStr = (sRaw < 10 ? '0' : '') + (Number.isInteger(sRaw) ? String(sRaw) : sRaw.toFixed(1));
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sStr}` : `${m}:${sStr}`;
+}
+
+// Expose for console testing.
+(window as any).VJ = { parseEntry, parseList, splitEntries, fmtTime };
+
+// ---------- DOM ----------
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const video = $<HTMLVideoElement>('video');
+const videoUrl = $<HTMLInputElement>('videoUrl');
+const videoFile = $<HTMLInputElement>('videoFile');
+const videoStatus = $<HTMLDivElement>('videoStatus');
+const listEl = $<HTMLTextAreaElement>('list');
+const listStatus = $<HTMLDivElement>('listStatus');
+const pointsEl = $<HTMLDivElement>('points');
+const prevBtn = $<HTMLButtonElement>('prevBtn');
+const nextBtn = $<HTMLButtonElement>('nextBtn');
+const addTimeBtn = $<HTMLButtonElement>('addTime');
+const playSecsEl = $<HTMLInputElement>('playSecs');
+const autoStatus = $<HTMLSpanElement>('autoStatus');
+const copyBtn = $<HTMLButtonElement>('copyLink');
+const copyStatus = $<HTMLDivElement>('copyStatus');
+const linkOut = $<HTMLInputElement>('linkOut');
+
+// ---------- State ----------
+
+let points: Point[] = [];
+let cur = -1;                 // index of the current point
+let objectUrl: string | null = null;
+let remoteSrc = '';           // video URL/path (not local files)
+let ourSeek = false;          // true while a seek we started is in progress
+let segStart: number | null = null; // media time where the auto-jump countdown began
+let buttons: HTMLButtonElement[] = [];
+
+const EPS = 0.05;
+
+function playSecs(): number {
+  const v = parseFloat(playSecsEl.value);
+  return isFinite(v) && v > 0 ? v : 0;
+}
+
+function usable(i: number): boolean {
+  const p = points[i];
+  if (!p) return false;
+  const d = video.duration;
+  return !(isFinite(d) && d > 0 && p.time >= d);
+}
+
+// ---------- Video source ----------
+
+function setStatus(el: HTMLElement, msg: string) { el.textContent = msg; }
+
+function clearObjectUrl() {
+  if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+}
+
+function loadRemote(src: string) {
+  src = src.trim();
+  clearObjectUrl();
+  videoFile.value = '';
+  remoteSrc = src;
+  setStatus(videoStatus, '');
+  if (src) { video.src = src; video.load(); }
+  else { video.removeAttribute('src'); video.load(); }
+  syncUrl();
+}
+
+function loadFile(file: File) {
+  clearObjectUrl();
+  videoUrl.value = '';
+  remoteSrc = '';
+  setStatus(videoStatus, '');
+  objectUrl = URL.createObjectURL(file);
+  video.src = objectUrl;
+  video.load();
+  syncUrl();
+}
+
+videoUrl.addEventListener('change', () => { if (videoUrl.value.trim() !== remoteSrc) loadRemote(videoUrl.value); });
+videoUrl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadRemote(videoUrl.value); } });
+videoFile.addEventListener('change', () => { const f = videoFile.files?.[0]; if (f) loadFile(f); });
+
+video.addEventListener('error', () => {
+  if (!video.getAttribute('src')) return;
+  const err = video.error;
+  const why: Record<number, string> = {
+    1: 'loading was aborted', 2: 'a network error occurred',
+    3: 'the video could not be decoded', 4: 'the file was not found or the format is not supported',
+  };
+  const name = remoteSrc || (videoFile.files?.[0]?.name ?? 'the selected file');
+  setStatus(videoStatus, `Could not load "${name}": ${err ? why[err.code] ?? 'unknown error' : 'unknown error'}.`);
+});
+
+video.addEventListener('loadedmetadata', () => {
+  setStatus(videoStatus, '');
+  renderButtons();
+  // J3: cue first usable point without playing.
+  const first = points.findIndex((_, i) => usable(i));
+  if (first >= 0) cue(first, false);
+});
+
+// ---------- Jump list ----------
+
+function applyList() {
+  const r = parseList(listEl.value);
+  points = r.points;
+  setStatus(listStatus, r.errors.length ? 'Invalid: ' + r.errors.join('; ') : '');
+  if (cur >= points.length) cur = -1;
+  renderButtons();
+  syncUrl();
+}
+
+listEl.addEventListener('input', applyList);
+
+addTimeBtn.addEventListener('click', () => {
+  const t = fmtTime(video.currentTime || 0);
+  const v = listEl.value;
+  listEl.value = v + (v && !v.endsWith('\n') ? '\n' : '') + t;
+  applyList();
+});
+
+function renderButtons() {
+  pointsEl.replaceChildren();
+  buttons = [];
+  if (!points.length) {
+    const p = document.createElement('p');
+    p.className = 'empty';
+    p.textContent = 'No jump points yet. Add some in the list on the right.';
+    pointsEl.appendChild(p);
+  }
+  points.forEach((pt, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    if (i < 9) { const k = document.createElement('span'); k.className = 'k'; k.textContent = String(i + 1); b.appendChild(k); }
+    const t = document.createElement('span'); t.className = 't'; t.textContent = fmtTime(pt.time); b.appendChild(t);
+    if (pt.label) { const l = document.createElement('span'); l.textContent = pt.label; b.appendChild(l); }
+    b.disabled = !usable(i);
+    b.title = b.disabled ? 'Past the end of the video' : `Jump to ${fmtTime(pt.time)}`;
+    b.addEventListener('click', () => jump(i));
+    pointsEl.appendChild(b);
+    buttons.push(b);
+  });
+  updateActive();
+}
+
+// ---------- Jumping ----------
+
+function cue(i: number, play: boolean) {
+  if (!usable(i)) return;
+  cur = i;
+  ourSeek = true;
+  video.currentTime = points[i].time;
+  segStart = points[i].time;
+  if (play) video.play().catch(() => {});
+  updateActive();
+}
+
+function jump(i: number) { cue(i, true); }
+
+function step(dir: 1 | -1, wrap = true): number {
+  const n = points.length;
+  if (!n) return -1;
+  let i = cur < 0 ? (dir === 1 ? -1 : 0) : cur;
+  for (let k = 0; k < n; k++) {
+    i += dir;
+    if (i >= n || i < 0) {
+      if (!wrap) return -1;
+      i = (i + n) % n;
+    }
+    if (usable(i)) return i;
+  }
+  return -1;
+}
+
+prevBtn.addEventListener('click', () => { const i = step(-1); if (i >= 0) jump(i); });
+nextBtn.addEventListener('click', () => { const i = step(1); if (i >= 0) jump(i); });
+
+// J4: active = latest point at or before the playhead (prefer the current one on ties).
+function computeActive(t: number): number {
+  let best = -1;
+  for (let i = 0; i < points.length; i++) {
+    if (!usable(i) || points[i].time > t + EPS) continue;
+    if (best < 0 || points[i].time > points[best].time + 1e-9) best = i;
+  }
+  if (best >= 0 && cur >= 0 && usable(cur) && Math.abs(points[cur].time - points[best].time) < 1e-9) best = cur;
+  return best;
+}
+
+function updateActive() {
+  if (!ourSeek && !video.seeking && points.length) {
+    const a = computeActive(video.currentTime);
+    if (a !== cur) cur = a;
+  }
+  buttons.forEach((b, i) => {
+    const on = i === cur;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  });
+}
+
+video.addEventListener('seeked', () => {
+  if (ourSeek) { ourSeek = false; }
+  else { segStart = video.currentTime; } // A5: manual seek restarts countdown
+  updateActive();
+});
+
+// ---------- Auto-jump ----------
+
+function autoNext() {
+  const i = step(1, false);
+  if (i >= 0) jump(i);
+  else { video.pause(); segStart = null; }
+}
+
+function tick() {
+  updateActive();
+  const secs = playSecs();
+  if (secs > 0 && !video.paused && !video.seeking && !ourSeek && segStart !== null) {
+    const left = segStart + secs - video.currentTime;
+    autoStatus.textContent = `Auto-jump in ${Math.max(0, left).toFixed(1)} s`;
+    if (left <= 0) autoNext();
+  } else {
+    autoStatus.textContent = secs > 0 ? `Auto-jump: ${secs} s per point` : '';
+  }
+}
+
+let raf = 0;
+function loop() { tick(); raf = requestAnimationFrame(loop); }
+video.addEventListener('play', () => {
+  if (segStart === null) segStart = video.currentTime;
+  cancelAnimationFrame(raf); loop();
+});
+video.addEventListener('pause', () => { cancelAnimationFrame(raf); tick(); });
+video.addEventListener('timeupdate', () => { if (video.paused) updateActive(); });
+video.addEventListener('ended', () => { if (playSecs() > 0) autoNext(); }); // A4
+
+playSecsEl.addEventListener('input', () => { segStart = video.currentTime; tick(); syncUrl(); });
+
+// ---------- Keyboard ----------
+
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tgt = e.target as HTMLElement | null;
+  if (tgt && (tgt.closest('input, textarea, select') || tgt.isContentEditable)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'n') { e.preventDefault(); nextBtn.click(); }
+  else if (k === 'p') { e.preventDefault(); prevBtn.click(); }
+  else if (/^[1-9]$/.test(k)) {
+    const i = +k - 1;
+    if (usable(i)) { e.preventDefault(); jump(i); }
+  }
+});
+
+// ---------- URL & sharing ----------
+
+function buildUrl(): string {
+  const params = new URLSearchParams();
+  if (remoteSrc) params.set('video', remoteSrc);
+  const entries = splitEntries(listEl.value);
+  if (entries.length) params.set('t', entries.join(';'));
+  const ps = playSecs();
+  if (ps > 0) params.set('play', String(ps));
+  const base = location.href.split(/[?#]/)[0];
+  const q = params.toString();
+  return q ? `${base}?${q}` : base;
+}
+
+function syncUrl() {
+  try { history.replaceState(null, '', buildUrl()); } catch { /* ignore (U1) */ }
+}
+
+copyBtn.addEventListener('click', async () => {
+  const url = buildUrl();
+  const note = objectUrl ? ' (local files are not included)' : '';
+  try {
+    if (!navigator.clipboard) throw new Error('no clipboard');
+    await navigator.clipboard.writeText(url);
+    setStatus(copyStatus, 'Link copied' + note + '.');
+    linkOut.style.display = 'none';
+  } catch {
+    setStatus(copyStatus, 'Copy this link by hand' + note + ':');
+    linkOut.value = url;
+    linkOut.style.display = 'block';
+    linkOut.focus();
+    linkOut.select();
+  }
+});
+
+// ---------- Init from URL ----------
+
+(function init() {
+  const params = new URLSearchParams(location.search);
+  const ts = params.getAll('t');
+  if (ts.length) listEl.value = splitEntries(ts.join('\n')).join('\n');
+  const play = params.get('play');
+  if (play !== null && isFinite(parseFloat(play))) playSecsEl.value = String(Math.max(0, parseFloat(play)));
+  applyList();
+  const v = params.get('video');
+  if (v) { videoUrl.value = v; loadRemote(v); }
+  tick();
+})();
+</script>
+</body>
+</html>

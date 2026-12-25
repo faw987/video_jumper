@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Video Jumper</title>
+<script>
+  // Forward to the app, keeping any URL parameters. With none, open the sample video.
+  location.replace('video-jumper.html' + (location.search || '?video=movie.mp4&t=12;1:30%20Intro;30%20Mid') + location.hash);
+</script>
+</head>
+<body><a href="video-jumper.html">Open Video Jumper</a></body>
+</html>
